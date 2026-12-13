@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SQL Performance & Index Anti-Pattern Advisor — 100% Client-Side DBA Tool</title>
+  <meta name="description" content="100% offline browser SQL performance linter detecting SELECT *, non-SARGable WHERE functions, leading wildcards, NOT IN NULL traps, and unsafe UPDATE/DELETE." />
+  <style>
+    :root { --bg:#0b1120; --card:#131c31; --border:#2a395c; --txt:#f1f5f9; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,sans-serif; background:var(--bg); color:var(--txt); }
+    header { border-bottom:1px solid var(--border); background:var(--card); padding:14px 20px; }
+    .top { max-width:1220px; margin:0 auto; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; }
+    .btn { padding:8px 14px; border-radius:8px; font-size:13px; font-weight:600; text-decoration:none; border:1px solid var(--border); background:#1c2742; color:#fff; cursor:pointer; }
+    .btn.pri { background:linear-gradient(135deg,#0284c7,#2563eb); border-color:#38bdf8; }
+    .btn.pay { background:linear-gradient(135deg,#7c3aed,#9333ea); border-color:#c084fc; }
+    .btn.hire { background:linear-gradient(135deg,#059669,#10b981); border-color:#34d399; }
+    main { max-width:1220px; margin:0 auto; padding:22px 20px 60px; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+    @media(max-width:860px){ .grid{ grid-template-columns:1fr; } }
+    .pane { background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+    .ph { padding:10px 14px; border-bottom:1px solid var(--border); font-size:12px; font-weight:700; color:var(--muted); background:#090e1a; }
+    textarea { width:100%; min-height:360px; background:transparent; color:#e2e8f0; border:none; padding:14px; font-family:Consolas,monospace; font-size:13px; outline:none; }
+    .list { padding:14px; display:grid; gap:10px; }
+    .item { background:#0b1120; border:1px solid var(--border); border-left:4px solid #38bdf8; border-radius:6px; padding:10px 12px; }
+    .item.CRITICAL { border-left-color:#ef4444; } .item.HIGH { border-left-color:#f59e0b; }
+    .sev { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; margin-right:6px; }
+    .sev.CRITICAL { background:rgba(239,68,68,.2); color:#f87171; }
+    .sev.HIGH { background:rgba(245,158,11,.2); color:#fbbf24; }
+    .sev.MEDIUM { background:rgba(56,189,248,.18); color:#38bdf8; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="top">
+      <div><strong>⚡ SQL Performance &amp; Index Advisor</strong> <span style="font-size:12px;color:#34d399;margin-left:8px;">100% Offline Browser Linter</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn pri" href="https://28275471533.gumroad.com/l/sql-perf-healthcheck-pack" target="_blank" rel="noopener">📦 Get Full Multi-DB Audit Pack ($15)</a>
+        <a class="btn pay" href="https://payhip.com/b/euOJK" target="_blank" rel="noopener">⚡ Buy via PayPal ($15)</a>
+        <a class="btn hire" href="https://www.upwork.com/freelancers/~01f31fa8f3f397c763" target="_blank" rel="noopener">🛠 Hire DBA on Upwork</a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <h2 style="margin-top:0;font-size:18px;">Paste Oracle / PostgreSQL / SQL Server Queries to Detect Index Killers &amp; Unsafe DML</h2>
+    <div class="grid">
+      <div class="pane">
+        <div class="ph">SQL INPUT (Analyzed 100% locally in your browser)</div>
+        <textarea id="sql">SELECT * FROM ORDERS
+WHERE TRUNC(CREATED_AT) = DATE '2026-12-01'
+  AND EMAIL LIKE '%gmail.com'
+  AND ORDER_ID NOT IN (SELECT ORDER_ID FROM CANCELLED_ORDERS);
+
+SELECT ID FROM LEDGER_2025
+UNION
+SELECT ID FROM LEDGER_2026;
+
+UPDATE ACCOUNTS SET STATUS = 'LOCKED';</textarea>
+      </div>
+      <div class="pane">
+        <div class="ph">PERFORMANCE &amp; SAFETY FINDINGS (<span id="cnt">0</span>)</div>
+        <div class="list" id="out"></div>
+      </div>
+    </div>
+  </main>
+  <script>
+    const RULES = [
+      { id:"PERF-001", sev:"HIGH", re:/\bSELECT\s+\*\s+FROM\b/i, title:"SELECT * prevents index-only scans & increases I/O", tip:"Specify only the exact columns required." },
+      { id:"PERF-002", sev:"HIGH", re:/\bLIKE\s+N?'%[^'\n]+'/i, title:"Leading wildcard LIKE '%...' forces full table scan", tip:"Use prefix search ('abc%'), trigram index (pg_trgm), or Full-Text Search." },
+      { id:"PERF-003", sev:"HIGH", re:/\b(?:WHERE|AND|OR)\s+(?:UPPER|LOWER|TRUNC|SUBSTR|TO_CHAR|YEAR|MONTH|CAST|CONVERT)\s*\(/i, title:"Non-SARGable function on column disables B-Tree index", tip:"Rewrite as range predicates (>= / <) or add a function-based index." },
+      { id:"PERF-004", sev:"MEDIUM", re:/\bNOT\s+IN\s*\(\s*SELECT\b/i, title:"NOT IN (SELECT ...) NULL trap & poor anti-join", tip:"Prefer NOT EXISTS (SELECT 1 FROM ...) for NULL safety and hash anti-joins." },
+      { id:"PERF-005", sev:"MEDIUM", re:/\bUNION\b(?!\s+ALL\b)/i, title:"UNION triggers expensive implicit sort/deduplication", tip:"Use UNION ALL when rows are already disjoint." }
+    ];
+    function lint() {
+      const txt = document.getElementById("sql").value.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
+      const findings = [];
+      txt.split(/\r?\n/).forEach((line, i) => {
+        RULES.forEach(r => { if (r.re.test(line)) findings.push({ line:i+1, ...r }); });
+      });
+      txt.split(";").forEach(stmt => {
+        if (/\b(UPDATE\s+\S+\s+SET|DELETE\s+FROM\s+\S+)/i.test(stmt) && !/\bWHERE\b/i.test(stmt)) {
+          findings.unshift({ line:"DML", id:"SAFE-001", sev:"CRITICAL", title:"Unbounded UPDATE/DELETE missing WHERE clause!", tip:"Always guard production DML with an explicit WHERE filter." });
+        }
+      });
+      document.getElementById("cnt").textContent = findings.length;
+      document.getElementById("out").innerHTML = findings.length
+        ? findings.map(f => `<div class="item ${f.sev}"><div><span class="sev ${f.sev}">${f.sev}</span><code>${f.id}</code> (Line ${f.line}) — <strong>${f.title}</strong></div><div style="font-size:12px;color:#94a3b8;margin-top:4px;">${f.tip}</div></div>`).join("")
+        : "<div style='color:#34d399;font-size:13px;'>No performance anti-patterns or unsafe DML found!</div>";
+    }
+    document.getElementById("sql").addEventListener("input", lint);
+    lint();
+  </script>
+</body>
+</html>
